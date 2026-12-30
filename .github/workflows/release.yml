@@ -1,0 +1,86 @@
+name: Release Wave
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: wave-windows-x86_64.zip
+          - os: ubuntu-latest
+            asset: wave-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            asset: wave-linux-arm64.tar.gz
+          - os: macos-latest
+            asset: wave-macos-arm64.tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install Brainstorm (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/James-Danforth/brainstorm/master/install.sh | sh
+          echo "$HOME/.brainstorm/bin" >> "$GITHUB_PATH"
+
+      - name: Install Brainstorm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://raw.githubusercontent.com/James-Danforth/brainstorm/master/install.ps1 | iex
+          "$env:USERPROFILE\.brainstorm\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build & Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          brainstorm --project . deps
+          brainstorm --project . check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          brainstorm --project . test --strict
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          brainstorm --project . build --release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force "pkg" | Out-Null
+          Copy-Item "dist\wave.exe", "LICENSE", "README.md" "pkg\"
+          Compress-Archive -Path "pkg\*" -DestinationPath "${{ matrix.asset }}" -Force
+
+      - name: Build & Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brainstorm --project . deps
+          brainstorm --project . check
+          brainstorm --project . test --strict
+          brainstorm --project . build --release
+          BIN=$(ls dist/wave* | head -n 1)
+          chmod +x "$BIN"
+          mkdir -p pkg
+          cp "$BIN" pkg/wave
+          cp LICENSE README.md pkg/
+          tar -czf "${{ matrix.asset }}" -C pkg .
+
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          generate_release_notes: true
+          files: ${{ matrix.asset }}

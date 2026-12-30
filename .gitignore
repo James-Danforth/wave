@@ -1,0 +1,8 @@
+.brainstorm/
+.wave/
+dist/
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk

@@ -1,0 +1,332 @@
+boundary allow { Cli, Clock, Env, Fs, Proc }
+use dag.render.{dag_to_ascii, dag_to_mermaid, dag_to_dot}
+use core.schema.{Pipeline, parse_pipeline}
+use core.cache.{CacheEntry, parse_cache_index, serialize_cache_index, cache_hashes_map}
+use core.planner.{WavePlan, plan_execution, match_changed_steps, format_plan_report}
+
+fn is_windows() -> bool {
+  match Env.get("USERPROFILE") {
+    Option.Some(u) => u != "",
+    Option.None => false,
+  }
+}
+
+fn hash_path_rec(path: str, sb: StrBuf) {
+  if Fs.is_dir(path) {
+    let entries = Fs.list_dir(path) ?? []
+    let mut i = 0
+    while i < entries.len() {
+      let name = entries[i]
+      if name != ".git" && name != ".brainstorm" && name != ".wave" && name != "dist" && name != "node_modules" && name != "target" {
+        let child = "{path}/{name}"
+        hash_path_rec(child, sb)
+      }
+      i += 1
+    }
+  } else {
+    match Fs.read_text(path) {
+      Option.Some(txt) => {
+        sb.push(path)
+        sb.push(":")
+        sb.push(Crypto.sha256(txt))
+        sb.push("\n")
+      },
+      Option.None => {
+        sb.push(path)
+        sb.push(":missing\n")
+      },
+    }
+  }
+}
+
+fn collect_input_hashes(p: Pipeline) -> Map<str, str> {
+  let mut out: Map<str, str> = Map.new()
+  let mut i = 0
+  while i < p.step_order.len() {
+    let sid = p.step_order[i]
+    match p.steps.get(sid) {
+      Option.Some(spec) => {
+        let mut j = 0
+        while j < spec.inputs.len() {
+          let inp = spec.inputs[j]
+          if !out.has(inp) {
+            let sb = StrBuf.new()
+            hash_path_rec(inp, sb)
+            out = out.set(inp, Crypto.sha256(sb.to_str()))
+          }
+          j += 1
+        }
+      },
+      Option.None => {},
+    }
+    i += 1
+  }
+  out
+}
+
+fn print_help() {
+  let ver = Env.version()
+  Cli.print("wave {ver} — incremental DAG pipeline runner (powered by Brainstorm)")
+  Cli.print("")
+  Cli.print("USAGE:")
+  Cli.print("  wave run [--file wave.yaml] [--target <id>] [--force] [--dry-run]")
+  Cli.print("  wave plan [--file wave.yaml] [--target <id>] [--force]")
+  Cli.print("  wave graph [--file wave.yaml] [--ascii|--mermaid|--dot]")
+  Cli.print("  wave affected --changed <p1,p2> [--file wave.yaml]")
+  Cli.print("  wave cache <status|clear>")
+  Cli.print("  wave --version | --help")
+}
+
+fn run_step_cmd(win: bool, cmd: str) -> Result<str, str> {
+  if win {
+    Proc.exec("cmd", ["/c", cmd])
+  } else {
+    Proc.exec("sh", ["-c", cmd])
+  }
+}
+
+pub fn main() -> int {
+  let args = Cli.args()
+  if args.len() == 0 {
+    print_help()
+    return 0
+  }
+
+  let mut cmd = ""
+  let mut sub = ""
+  let mut file_path = "wave.yaml"
+  let mut target_id = ""
+  let mut changed_csv = ""
+  let mut graph_fmt = "ascii"
+  let mut force = false
+  let mut dry_run = false
+
+  let mut i = 0
+  while i < args.len() {
+    let a = args[i]
+    if a == "-h" || a == "--help" {
+      print_help()
+      return 0
+    }
+    if a == "-V" || a == "--version" || a == "-v" {
+      let ver = Env.version()
+      Cli.print("wave {ver}")
+      return 0
+    }
+    if a == "--file" || a == "-f" {
+      if i + 1 < args.len() {
+        file_path = args[i + 1]
+        i += 2
+        continue
+      }
+    }
+    if a == "--target" || a == "-t" {
+      if i + 1 < args.len() {
+        target_id = args[i + 1]
+        i += 2
+        continue
+      }
+    }
+    if a == "--changed" {
+      if i + 1 < args.len() {
+        changed_csv = args[i + 1]
+        i += 2
+        continue
+      }
+    }
+    if a == "--force" { force = true; i += 1; continue }
+    if a == "--dry-run" { dry_run = true; i += 1; continue }
+    if a == "--mermaid" { graph_fmt = "mermaid"; i += 1; continue }
+    if a == "--dot" { graph_fmt = "dot"; i += 1; continue }
+    if a == "--ascii" { graph_fmt = "ascii"; i += 1; continue }
+    if cmd == "" {
+      cmd = a
+    } else if sub == "" {
+      sub = a
+    }
+    i += 1
+  }
+
+  let cache_file = ".wave/cache.idx"
+  if cmd == "cache" {
+    if sub == "clear" {
+      let _ = Fs.remove(cache_file)
+      Cli.print("Cleared wave cache ({cache_file})")
+      return 0
+    }
+    let raw_c = Fs.read_text(cache_file) ?? ""
+    let entries = parse_cache_index(raw_c)
+    let cnt = entries.keys().len()
+    Cli.print("Wave cache: {cnt} entries ({cache_file})")
+    return 0
+  }
+
+  let yaml_src = match Fs.read_text(file_path) {
+    Option.Some(s) => s,
+    Option.None => {
+      Cli.print("error: could not read pipeline file '{file_path}'")
+      return 1
+    },
+  }
+
+  let pipeline = match parse_pipeline(yaml_src) {
+    Result.Ok(p) => p,
+    Result.Err(e) => {
+      Cli.print("error: {e}")
+      return 1
+    },
+  }
+
+  if cmd == "graph" {
+    if graph_fmt == "mermaid" {
+      Cli.print(dag_to_mermaid(pipeline.graph))
+    } else if graph_fmt == "dot" {
+      Cli.print(dag_to_dot(pipeline.graph))
+    } else {
+      Cli.print(dag_to_ascii(pipeline.graph))
+    }
+    return 0
+  }
+
+  if cmd == "affected" {
+    if changed_csv == "" {
+      Cli.print("error: pass --changed path1,path2")
+      return 1
+    }
+    let files = changed_csv.split(",")
+    let aff = match_changed_steps(pipeline, files)
+    if aff.len() == 0 {
+      Cli.print("No steps affected.")
+    } else {
+      let joined = aff.join(" -> ")
+      let n = aff.len()
+      Cli.print("Affected ({n}): {joined}")
+    }
+    return 0
+  }
+
+  let raw_cache = Fs.read_text(cache_file) ?? ""
+  let mut cache_entries = parse_cache_index(raw_cache)
+  let cached_hashes = cache_hashes_map(cache_entries)
+  let file_hashes = collect_input_hashes(pipeline)
+  let targets: List<str> = if target_id != "" { [target_id] } else { [] }
+
+  let plan = match plan_execution(pipeline, targets, cached_hashes, file_hashes, force) {
+    Result.Ok(pl) => pl,
+    Result.Err(e) => {
+      Cli.print("error: {e}")
+      return 1
+    },
+  }
+
+  if cmd == "plan" || dry_run {
+    Cli.print(format_plan_report(pipeline, plan))
+    return 0
+  }
+
+  if cmd != "run" {
+    Cli.print("error: unknown command '{cmd}'")
+    print_help()
+    return 1
+  }
+
+  let t_all = Clock.now_ms()
+  let win = is_windows()
+  let mut executed = 0
+  let mut skipped = 0
+
+  let mut wi = 0
+  while wi < plan.waves.len() {
+    let w = plan.waves[wi]
+    let mut to_run_ids: List<str> = []
+    let mut to_run_cmds: List<str> = []
+    let mut to_run_hashes: List<str> = []
+
+    let mut si = 0
+    while si < w.len() {
+      let sid = w[si]
+      match plan.actions.get(sid) {
+        Option.Some(act) => {
+          if act.status == "CACHE" {
+            let short_h = act.hash.slice(0, 8)
+            Cli.print("  [CACHE] {sid} ({short_h})")
+            skipped += 1
+          } else {
+            match pipeline.steps.get(sid) {
+              Option.Some(spec) => {
+                to_run_ids = to_run_ids.push(sid)
+                to_run_cmds = to_run_cmds.push(spec.cmd)
+                to_run_hashes = to_run_hashes.push(act.hash)
+              },
+              Option.None => {},
+            }
+          }
+        },
+        Option.None => {},
+      }
+      si += 1
+    }
+
+    if to_run_ids.len() == 1 {
+      let sid = to_run_ids[0]
+      let scmd = to_run_cmds[0]
+      let shash = to_run_hashes[0]
+      let t0 = Clock.now_ms()
+      match run_step_cmd(win, scmd) {
+        Result.Ok(out) => {
+          let dt = Clock.now_ms() - t0
+          Cli.print("  [OK]    {sid} ({dt} ms)")
+          if out.trim() != "" {
+            Cli.print("          {out.trim()}")
+          }
+          cache_entries = cache_entries.set(sid, CacheEntry { step_id: sid, hash: shash, duration_ms: dt })
+          executed += 1
+        },
+        Result.Err(e) => {
+          let dt = Clock.now_ms() - t0
+          Cli.print("  [FAIL]  {sid} ({dt} ms): {e}")
+          return 1
+        },
+      }
+    } else if to_run_ids.len() > 1 {
+      let t0 = Clock.now_ms()
+      let shell_prog = if win { "cmd" } else { "sh" }
+      let shell_flag = if win { "/c" } else { "-c" }
+      let mut arg_lists: List<List<str>> = []
+      let mut k = 0
+      while k < to_run_ids.len() {
+        arg_lists = arg_lists.push([shell_flag, to_run_cmds[k]])
+        k += 1
+      }
+      let names_str = to_run_ids.join(" | ")
+      match Proc.exec_batch(shell_prog, arg_lists) {
+        Result.Ok(_) => {
+          let dt = Clock.now_ms() - t0
+          Cli.print("  [OK]    wave {wi} parallel [{names_str}] ({dt} ms)")
+          let mut m = 0
+          while m < to_run_ids.len() {
+            let sid = to_run_ids[m]
+            cache_entries = cache_entries.set(sid, CacheEntry { step_id: sid, hash: to_run_hashes[m], duration_ms: dt })
+            executed += 1
+            m += 1
+          }
+        },
+        Result.Err(e) => {
+          let dt = Clock.now_ms() - t0
+          Cli.print("  [FAIL]  wave {wi} parallel [{names_str}] ({dt} ms): {e}")
+          return 1
+        },
+      }
+    }
+
+    wi += 1
+  }
+
+  if executed > 0 {
+    let _ = Fs.mkdir(".wave")
+    let _ = Fs.write_text(cache_file, serialize_cache_index(cache_entries, pipeline.step_order))
+  }
+  let total_ms = Clock.now_ms() - t_all
+  Cli.print("Done: {executed} ran, {skipped} cached ({total_ms} ms)")
+  0
+}
