@@ -51,6 +51,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          if ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            $tagVer = "$env:GITHUB_REF_NAME".TrimStart("v")
+            (Get-Content "brainstorm.toml" -Raw) -replace 'version\s*=\s*"[^"]+"', "version = `"$tagVer`"" | Set-Content "brainstorm.toml" -NoNewline
+          }
           brainstorm --project . deps
           brainstorm --project . check
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -67,6 +71,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            sed -i.bak -E "s/^version *= *\"[^\"]+\"/version = \"${TAG_VER}\"/" brainstorm.toml && rm -f brainstorm.toml.bak
+          fi
           brainstorm --project . deps
           brainstorm --project . check
           brainstorm --project . test --strict
