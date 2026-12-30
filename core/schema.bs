@@ -1,0 +1,177 @@
+use std.yaml.parser.{yaml_parse, yaml_get_str, yaml_get_int, yaml_get_bool, yaml_get_list}
+use dag.graph.{Dag, dag_new, dag_add_node_full, dag_add_edge}
+use dag.algo.dag_waves
+
+pub type StepSpec {
+  id: str
+  cmd: str
+  deps: List<str>
+  inputs: List<str>
+  weight: int
+  cacheable: bool
+}
+
+pub type Pipeline {
+  name: str
+  steps: Map<str, StepSpec>
+  step_order: List<str>
+  graph: Dag
+}
+
+fn push_unique_str(xs: List<str>, item: str) -> List<str> {
+  let mut i = 0
+  while i < xs.len() {
+    if xs[i] == item {
+      return xs
+    }
+    i += 1
+  }
+  xs.push(item)
+}
+
+fn extract_step_ids(keys: List<str>, list_keys: List<str>) -> List<str> {
+  let mut ids: List<str> = []
+  let mut i = 0
+  while i < keys.len() {
+    let k = keys[i]
+    if k.starts_with("steps.") {
+      let rest = k.slice(6, k.len())
+      let dot = rest.index_of(".")
+      if dot > 0 {
+        ids = push_unique_str(ids, rest.slice(0, dot))
+      }
+    }
+    i += 1
+  }
+  let mut j = 0
+  while j < list_keys.len() {
+    let lk = list_keys[j]
+    if lk.starts_with("steps.") {
+      let rest = lk.slice(6, lk.len())
+      let dot = rest.index_of(".")
+      if dot > 0 {
+        ids = push_unique_str(ids, rest.slice(0, dot))
+      }
+    }
+    j += 1
+  }
+  ids
+}
+
+pub fn parse_pipeline(yaml_src: str) -> Result<Pipeline, str> {
+  let doc = yaml_parse(yaml_src)?
+  let name = yaml_get_str(doc, "name") ?? "pipeline"
+  let step_ids = extract_step_ids(doc.keys, doc.lists.keys())
+  if step_ids.len() == 0 {
+    return Result.Err("pipeline has no steps defined under 'steps:'")
+  }
+
+  let mut steps: Map<str, StepSpec> = Map.new()
+  let mut g = dag_new()
+
+  let mut i = 0
+  while i < step_ids.len() {
+    let sid = step_ids[i]
+    let cmd = yaml_get_str(doc, "steps.{sid}.cmd") ?? ""
+    if cmd == "" {
+      return Result.Err("step '{sid}' is missing required 'cmd'")
+    }
+    let deps = yaml_get_list(doc, "steps.{sid}.deps")
+    let inputs = yaml_get_list(doc, "steps.{sid}.inputs")
+    let weight = yaml_get_int(doc, "steps.{sid}.weight") ?? 1
+    let cacheable = yaml_get_bool(doc, "steps.{sid}.cache") ?? true
+    let spec = StepSpec {
+      id: sid,
+      cmd: cmd,
+      deps: deps,
+      inputs: inputs,
+      weight: weight,
+      cacheable: cacheable,
+    }
+    steps = steps.set(sid, spec)
+    g = dag_add_node_full(g, sid, sid, "step", weight, Map.new())
+    i += 1
+  }
+
+  let mut j = 0
+  while j < step_ids.len() {
+    let sid = step_ids[j]
+    match steps.get(sid) {
+      Option.Some(spec) => {
+        let mut d = 0
+        while d < spec.deps.len() {
+          let dep_id = spec.deps[d]
+          if !steps.has(dep_id) {
+            return Result.Err("step '{sid}' depends on unknown step '{dep_id}'")
+          }
+          g = dag_add_edge(g, dep_id, sid)?
+          d += 1
+        }
+      },
+      Option.None => {},
+    }
+    j += 1
+  }
+
+  // Validate acyclicity immediately
+  let _ = dag_waves(g)?
+
+  Result.Ok(Pipeline {
+    name: name,
+    steps: steps,
+    step_order: step_ids,
+    graph: g,
+  })
+}
+
+pub fn compute_step_hash(step: StepSpec, file_hashes: Map<str, str>, dep_hashes: Map<str, str>) -> str {
+  let sb = StrBuf.new()
+  sb.push("id:")
+  sb.push(step.id)
+  sb.push("\ncmd:")
+  sb.push(step.cmd)
+  let mut i = 0
+  while i < step.deps.len() {
+    let did = step.deps[i]
+    let dh = dep_hashes.get(did) ?? ""
+    sb.push("\ndep:")
+    sb.push(did)
+    sb.push("=")
+    sb.push(dh)
+    i += 1
+  }
+  let mut j = 0
+  while j < step.inputs.len() {
+    let inp = step.inputs[j]
+    let fh = file_hashes.get(inp) ?? "missing"
+    sb.push("\nin:")
+    sb.push(inp)
+    sb.push("=")
+    sb.push(fh)
+    j += 1
+  }
+  Crypto.sha256(sb.to_str())
+}
+
+pub fn sample_wave_yaml() -> str {
+  "name: demo\nsteps:\n  lint:\n    cmd: echo lint\n    inputs: [core]\n    weight: 1\n  test:\n    cmd: echo test\n    deps: [lint]\n    inputs: [core]\n    weight: 4\n  build:\n    cmd: echo build\n    deps: [lint]\n    inputs: [core, boundaries]\n    weight: 6\n  pack:\n    cmd: echo pack\n    deps: [test, build]\n    weight: 2\n"
+}
+
+verify schema_parse_and_hash {
+  let ok = match parse_pipeline(sample_wave_yaml()) {
+    Result.Ok(p) => p.name == "demo" && p.step_order.len() == 4,
+    Result.Err(_) => false,
+  }
+  assert(ok)
+  let cyc = "name: bad\nsteps:\n  a:\n    cmd: echo a\n    deps: [b]\n  b:\n    cmd: echo b\n    deps: [a]\n"
+  let is_err = match parse_pipeline(cyc) {
+    Result.Ok(_) => false,
+    Result.Err(e) => e.contains("cycle detected"),
+  }
+  assert(is_err)
+  let s = StepSpec { id: "a", cmd: "echo 1", deps: [], inputs: ["f.bs"], weight: 1, cacheable: true }
+  let h1 = compute_step_hash(s, Map.new().set("f.bs", "aaa"), Map.new())
+  let h2 = compute_step_hash(s, Map.new().set("f.bs", "bbb"), Map.new())
+  assert(h1 != h2)
+  assert(h1.len() == 64)
+}

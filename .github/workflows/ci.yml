@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master, main]
+  push:
+    branches: [master, main]
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Install Brainstorm (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/James-Danforth/brainstorm/master/install.sh | sh
+          echo "$HOME/.brainstorm/bin" >> "$GITHUB_PATH"
+
+      - name: Install Brainstorm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://raw.githubusercontent.com/James-Danforth/brainstorm/master/install.ps1 | iex
+          "$env:USERPROFILE\.brainstorm\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Resolve Deps, Check, Test & Smoke Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          brainstorm --version
+          brainstorm --project . deps
+          brainstorm --project . check
+          brainstorm --project . test --strict
+          brainstorm --project . build --release
+          BIN=$(ls dist/wave* | head -n 1)
+          chmod +x "$BIN"
+          "$BIN" --version
+          "$BIN" plan
+          "$BIN" graph --mermaid

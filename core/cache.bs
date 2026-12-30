@@ -1,0 +1,94 @@
+pub type CacheEntry {
+  step_id: str
+  hash: str
+  duration_ms: int
+}
+
+pub fn parse_cache_index(raw: str) -> Map<str, CacheEntry> {
+  let mut out: Map<str, CacheEntry> = Map.new()
+  let lines = raw.lines()
+  let mut i = 0
+  while i < lines.len() {
+    let ln = lines[i].trim()
+    if ln != "" && !ln.starts_with("#") {
+      let parts = ln.split("\t")
+      if parts.len() >= 3 {
+        let sid = parts[0]
+        let h = parts[1]
+        let ms = parts[2].to_int() ?? 0
+        out = out.set(sid, CacheEntry { step_id: sid, hash: h, duration_ms: ms })
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn serialize_cache_index(entries: Map<str, CacheEntry>, order: List<str>) -> str {
+  let sb = StrBuf.new()
+  let mut seen: Map<str, bool> = Map.new()
+  let mut i = 0
+  while i < order.len() {
+    let sid = order[i]
+    match entries.get(sid) {
+      Option.Some(ce) => {
+        sb.push(ce.step_id)
+        sb.push("\t")
+        sb.push(ce.hash)
+        sb.push("\t")
+        sb.push_int(ce.duration_ms)
+        sb.push("\n")
+        seen = seen.set(sid, true)
+      },
+      Option.None => {},
+    }
+    i += 1
+  }
+  let ks = entries.keys()
+  let mut j = 0
+  while j < ks.len() {
+    let k = ks[j]
+    if !(seen.get(k) ?? false) {
+      match entries.get(k) {
+        Option.Some(ce) => {
+          sb.push(ce.step_id)
+          sb.push("\t")
+          sb.push(ce.hash)
+          sb.push("\t")
+          sb.push_int(ce.duration_ms)
+          sb.push("\n")
+        },
+        Option.None => {},
+      }
+    }
+    j += 1
+  }
+  sb.to_str()
+}
+
+pub fn cache_hashes_map(entries: Map<str, CacheEntry>) -> Map<str, str> {
+  let mut out: Map<str, str> = Map.new()
+  let ks = entries.keys()
+  let mut i = 0
+  while i < ks.len() {
+    let k = ks[i]
+    match entries.get(k) {
+      Option.Some(ce) => { out = out.set(k, ce.hash) },
+      Option.None => {},
+    }
+    i += 1
+  }
+  out
+}
+
+verify cache_roundtrip {
+  let raw = "lint\tabc123\t12\nbuild\tdef456\t450\n"
+  let m = parse_cache_index(raw)
+  assert(m.has("lint"))
+  assert(m.has("build"))
+  let hashes = cache_hashes_map(m)
+  assert((hashes.get("lint") ?? "") == "abc123")
+  assert((hashes.get("build") ?? "") == "def456")
+  let ser = serialize_cache_index(m, ["lint", "build"])
+  assert(ser == raw)
+}

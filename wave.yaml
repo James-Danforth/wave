@@ -1,0 +1,21 @@
+name: wave-self
+steps:
+  check:
+    cmd: brainstorm --project . check
+    inputs: [brainstorm.toml, core, boundaries]
+    weight: 2
+  test:
+    cmd: brainstorm --project . test --strict
+    deps: [check]
+    inputs: [core]
+    weight: 4
+  graph:
+    cmd: echo "graph-step-ok"
+    deps: [check]
+    inputs: [wave.yaml]
+    weight: 1
+  finish:
+    cmd: echo "all-waves-complete"
+    deps: [test, graph]
+    inputs: [wave.yaml]
+    weight: 1

@@ -1,0 +1,17 @@
+[package]
+name = "wave"
+version = "0.1.0"
+entry = "boundaries/main.bs"
+
+[capabilities]
+cli = true
+clock = true
+env = ["PATH", "USERPROFILE", "HOME"]
+proc = ["**"]
+
+[capabilities.fs]
+read = ["**"]
+write = ["**"]
+
+[dependencies]
+dag = { git = "https://github.com/James-Danforth/brainstorm-dag", tag = "v0.1.0" }
