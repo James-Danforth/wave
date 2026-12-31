@@ -5,12 +5,14 @@ Fast, content-addressed incremental DAG pipeline runner written in [Brainstorm](
 Define build, test, lint, and release steps in a single `wave.yaml`. `wave` hashes declared inputs with SHA-256, propagates changes through a Merkle dependency graph, executes independent steps concurrently in parallel waves, and skips unchanged work in **<1 ms**.
 
 ## Features
-- **Declarative `wave.yaml`:** Define steps, `deps`, `inputs` (files or directories), `weight`, and `cache: true|false`.
+- **Declarative `wave.yaml`:** Define steps, `deps`, `inputs` (files or directories), `outputs` (generated paths relative to the working directory), `weight`, and `cache: true|false`.
 - **Content-Addressed Merkle Caching:** Hashes each step's `id`, `cmd`, input file contents (SHA-256), and upstream Merkle hashes — immune to timestamp drift.
 - **Parallel Wave Execution:** Groups independent steps via `dag_waves` and executes each wave concurrently across OS threads (`Proc.exec_batch`).
 - **Targeted & Blast-Radius Queries:** Run only what's needed for a target (`--target <step>`), compute affected steps from changed files (`wave affected --changed ...`), and inspect the critical path (`wave plan`).
 - **Graph Visualization:** Export ASCII waves, Mermaid flowcharts, or Graphviz DOT directly from your `wave.yaml`.
 - **Zero-Daemon Single Binary:** ~250 KB native LLVM executable with compile-time capability sandboxing.
+
+Declare generated artifacts in `outputs` so missing artifacts trigger a rebuild. When a step will run, its dependents run too.
 
 ## Quickstart
 

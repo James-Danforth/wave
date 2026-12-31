@@ -7,6 +7,7 @@ pub type StepSpec {
   cmd: str
   deps: List<str>
   inputs: List<str>
+  outputs: List<str>
   weight: int
   cacheable: bool
 }
@@ -85,6 +86,7 @@ pub fn parse_pipeline(yaml_src: str) -> Result<Pipeline, str> {
       cmd: cmd,
       deps: deps,
       inputs: inputs,
+      outputs: yaml_get_list(doc, "steps.{sid}.outputs"),
       weight: weight,
       cacheable: cacheable,
     }
@@ -150,6 +152,10 @@ pub fn compute_step_hash(step: StepSpec, file_hashes: Map<str, str>, dep_hashes:
     sb.push(fh)
     j += 1
   }
+  for output in step.outputs {
+    sb.push("\nout:")
+    sb.push(output)
+  }
   Crypto.sha256(sb.to_str())
 }
 
@@ -169,7 +175,7 @@ verify schema_parse_and_hash {
     Result.Err(e) => e.contains("cycle detected"),
   }
   assert(is_err)
-  let s = StepSpec { id: "a", cmd: "echo 1", deps: [], inputs: ["f.bs"], weight: 1, cacheable: true }
+  let s = StepSpec { id: "a", cmd: "echo 1", deps: [], inputs: ["f.bs"], outputs: [], weight: 1, cacheable: true }
   let h1 = compute_step_hash(s, Map.new().set("f.bs", "aaa"), Map.new())
   let h2 = compute_step_hash(s, Map.new().set("f.bs", "bbb"), Map.new())
   assert(h1 != h2)

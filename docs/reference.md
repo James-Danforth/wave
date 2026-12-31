@@ -9,6 +9,7 @@ steps:
     cmd: <shell command>   # Required. Executed via `sh -c` (Unix) or `cmd /c` (Windows)
     deps: [step_a, step_b] # Optional. Upstream steps that must succeed before this step
     inputs: [src, a.toml]  # Optional. Files or directories hashed for incremental caching
+    outputs: [dist/app]   # Optional. Generated paths checked before reusing a cached step
     weight: 4              # Optional. Positive integer weight for critical-path analysis (default: 1)
     cache: true            # Optional. Set to false to always run this step (default: true)
 ```
@@ -32,7 +33,7 @@ steps:
    - `dep:<dep_id>=<upstream_merkle_hash>` for each dependency
    - `in:<input_path>=<content_hash>` for each input
 3. **Cache Lookup (`.wave/cache.idx`):**
-   - If the computed hash matches `.wave/cache.idx` (and `cache: true` and `--force` is not set), the step is marked **`[CACHE]`** and skipped.
+   - A step is marked **`[CACHE]`** when its hash matches, caching is enabled, all declared outputs exist, and no dependency is scheduled to run. The `--force` flag bypasses cache lookups.
    - Otherwise, the step is marked **`[RUN]`**, executed, and its new hash + duration are written to `.wave/cache.idx`.
    - When `0` steps run (100% cache hit), `wave` skips rewriting `.wave/cache.idx` entirely.
 

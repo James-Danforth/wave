@@ -64,6 +64,21 @@ fn collect_input_hashes(p: Pipeline) -> Map<str, str> {
   out
 }
 
+fn find_missing_outputs(p: Pipeline) -> Map<str, bool> {
+  let mut missing: Map<str, bool> = Map.new()
+  for id in p.step_order {
+    match p.steps.get(id) {
+      Option.Some(step) => {
+        for path in step.outputs {
+          if !Fs.exists(path) && !Fs.is_dir(path) { missing = missing.set(id, true) }
+        }
+      },
+      Option.None => {},
+    }
+  }
+  missing
+}
+
 fn print_help() {
   let ver = Env.version()
   Cli.print("wave {ver} — incremental DAG pipeline runner (powered by Brainstorm)")
@@ -211,7 +226,7 @@ pub fn main() -> int {
   let file_hashes = collect_input_hashes(pipeline)
   let targets: List<str> = if target_id != "" { [target_id] } else { [] }
 
-  let plan = match plan_execution(pipeline, targets, cached_hashes, file_hashes, force) {
+  let plan = match plan_execution(pipeline, targets, cached_hashes, file_hashes, find_missing_outputs(pipeline), force) {
     Result.Ok(pl) => pl,
     Result.Err(e) => {
       Cli.print("error: {e}")
