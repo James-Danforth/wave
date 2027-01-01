@@ -1,5 +1,5 @@
 boundary allow { Cli, Clock, Fs, Proc, Env }
-use core.workloads.{Workload, workloads, bench_identifier}
+use core.workloads.{Workload, workloads, bench_identifier, meets_speedup}
 use core.metrics.{bench_median, bench_delta}
 
 fn harness(modname: str, symbol: str) -> str {
@@ -83,8 +83,11 @@ fn run_workload(w: Workload, win: bool, path: str, rev: str) -> Result<int,str> 
   if Fs.exists(path) {
     let raw = Fs.read_text(path)?
     for row in raw.lines() {
-      if Json.get_str(row,"key") == Option.Some(key) { previous = Json.get_int(row,"median_ns") ?? 0 }
+      if Json.get_str(row,"key") == Option.Some(key) && (Json.get_bool(row,"passed") ?? true) { previous = Json.get_int(row,"median_ns") ?? 0 }
     }
+  }
+  if w.min_speedup >= 0 && previous <= 0 {
+    return Result.Err("{w.id}: no matching baseline. Run once without min_speedup or restore history.")
   }
   let mut samples: List<int> = []
   let mut nums: List<str> = []
@@ -104,12 +107,16 @@ fn run_workload(w: Workload, win: bool, path: str, rev: str) -> Result<int,str> 
   }
   let median = bench_median(samples)
   let delta = bench_delta(previous,median)
+  let passed = w.min_speedup < 0 || meets_speedup(previous,median,w.min_speedup)
   let now = Clock.now_unix()
   let id = Json.escape(w.id)
   let values = nums.join(",")
   let workload = Json.escape(w.command + w.symbol)
-  let row = "{\"version\":1,\"id\":\"{id}\",\"key\":\"{key}\",\"workload\":\"{workload}\",\"commit\":\"{rev}\",\"time\":{now},\"preset\":\"{w.preset}\",\"median_ns\":{median},\"samples_ns\":[{values}]}\n"
+  let row = "{\"version\":1,\"id\":\"{id}\",\"key\":\"{key}\",\"workload\":\"{workload}\",\"commit\":\"{rev}\",\"time\":{now},\"preset\":\"{w.preset}\",\"passed\":{passed},\"previous_ns\":{previous},\"min_speedup_pct\":{w.min_speedup},\"median_ns\":{median},\"samples_ns\":[{values}]}\n"
   let _ = Fs.append_text(path,row)?
+  if !passed {
+    return Result.Err("{w.id}: required {w.min_speedup}% less time than {previous} ns/op, measured {median} ns/op ({delta})")
+  }
   Cli.print("{w.id}  {median} ns/op  {delta}  ({w.plan.samples} samples)")
   Result.Ok(0)
 }

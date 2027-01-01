@@ -120,6 +120,20 @@ wave bench --file benchmarks.yaml
 - **function** requires a public Brainstorm function taking one str and returning int in core/<module>.bs. The generated release project under .brainstorm copies explicit core imports recursively. External dependencies, custom capabilities and other signatures are unsupported. Use a command for these cases. The input must be a nonempty text file. Each sample launches a harness that reads the fixture, computes a reference result and doubles the batch up to 2^24 calls until it lasts at least 50 ms. Only the final loop is timed. Its sum must match the reference multiplied by the call count. Use deterministic functions with results small enough to avoid overflow. Consistency is not an independent correctness test.
 - Both modes use Clock.now_ms. Reported ns/op normalizes units and does not imply nanosecond resolution. A zero-duration command fails. Use a longer workload. A failed invocation stops the suite without saving that case.
 - History is append-only JSON Lines in .wave/benchmarks/history.jsonl. Each successful case saves its ID, workload, preset, Unix time, Git HEAD when available, compatibility key, median and samples. The key matches ID, preset, command or symbol, fixture contents and Windows versus Unix. Positive deltas mean slower. Use separate histories per host and toolchain. Do not run concurrent writers in one checkout.
-- For CI, restore history before running and upload it afterward. No automatic performance threshold is enforced. A dirty checkout still records HEAD.
+- For CI, restore history before running and upload it afterward. A dirty checkout still records HEAD.
 
-Wave vendors Brainstorm stdlib/bench/core/metrics.bs as core/metrics.bs while released compilers lack std.bench support. Keep both copies identical when updating presets or statistics.
+### Require a faster run
+
+Run once without a threshold to record a baseline. Then add an optional gate to a command or function.
+
+```yaml
+benchmarks:
+  check:
+    command: brainstorm --project . check
+    preset: quick
+    min_speedup: 10%
+```
+
+With a previous median of 100 ms, 90 ms passes and 91 ms fails. Wave compares the actual medians before rounding the displayed change. Use a whole percentage from 0% (no slowdown) through 99%. Without this field the comparison is advisory.
+
+Run `wave bench` before deployment and require exit status zero. Missing compatible history or a missed target fails the command. Failed measurements stay in history but cannot become the next baseline. Records from older Wave versions count as accepted. Each passing run becomes the new target, so use a positive threshold for an optimization goal that should keep advancing. For a single optimization, remove the threshold after meeting it.
