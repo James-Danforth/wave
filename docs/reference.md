@@ -82,3 +82,44 @@ wave graph --mermaid
 | `core/planner.bs` | Pure | Subgraph slicing (`--target`), wave & critical-path planning, `RUN`/`CACHE` classification, `match_changed_steps` |
 | `core/cache.bs` | Pure | `.wave/cache.idx` tab-delimited parser and serializer |
 | `boundaries/main.bs` | Boundary (`Cli, Clock, Env, Fs, Proc`) | CLI flag parsing, recursive SHA-256 input hashing, parallel wave execution, cache persistence |
+
+## Benchmarks
+
+Declare independent workloads in wave.yaml. A benchmarks-only file works without steps. Only run trusted configurations because Wave executes command strings through the platform shell, including warmups. Choose repeatable commands without destructive side effects.
+
+```yaml
+benchmarks:
+  check:
+    command: brainstorm --project . check
+    preset: quick
+  lexer:
+    function: lexer.count_tokens
+    input: core/full_parser.bs
+    preset: standard
+```
+
+Run from the project root. Paths are relative to the working directory even when selecting another file.
+
+```sh
+wave bench list
+wave bench --dry-run
+wave bench
+wave bench lexer
+wave bench history --target lexer
+wave bench --file benchmarks.yaml
+```
+
+| Preset | Warmups | Recorded samples |
+|---|---:|---:|
+| quick | 1 | 5 |
+| standard (default) | 3 | 20 |
+| micro | 5 | 100 |
+| expensive | 0 | 3 |
+
+- **command** measures a fresh shell invocation including startup and output capture. Normal application caches remain warm. Wave runs cases serially without its step cache.
+- **function** requires a public Brainstorm function taking one str and returning int in core/<module>.bs. The generated release project under .brainstorm copies explicit core imports recursively. External dependencies, custom capabilities and other signatures are unsupported. Use a command for these cases. The input must be a nonempty text file. Each sample launches a harness that reads the fixture, computes a reference result and doubles the batch up to 2^24 calls until it lasts at least 50 ms. Only the final loop is timed. Its sum must match the reference multiplied by the call count. Use deterministic functions with results small enough to avoid overflow. Consistency is not an independent correctness test.
+- Both modes use Clock.now_ms. Reported ns/op normalizes units and does not imply nanosecond resolution. A zero-duration command fails. Use a longer workload. A failed invocation stops the suite without saving that case.
+- History is append-only JSON Lines in .wave/benchmarks/history.jsonl. Each successful case saves its ID, workload, preset, Unix time, Git HEAD when available, compatibility key, median and samples. The key matches ID, preset, command or symbol, fixture contents and Windows versus Unix. Positive deltas mean slower. Use separate histories per host and toolchain. Do not run concurrent writers in one checkout.
+- For CI, restore history before running and upload it afterward. No automatic performance threshold is enforced. A dirty checkout still records HEAD.
+
+Wave vendors Brainstorm stdlib/bench/core/metrics.bs as core/metrics.bs while released compilers lack std.bench support. Keep both copies identical when updating presets or statistics.
