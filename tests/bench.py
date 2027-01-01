@@ -51,9 +51,31 @@ with tempfile.TemporaryDirectory() as tmp:
         samples = row["samples_ns"]
         assert len(samples) == (3 if row["id"] == "version" else 5)
         assert sorted(samples)[len(samples) // 2] == row["median_ns"] > 0
+    original = config.read_text()
+    gated = original.replace("preset: expensive", "preset: expensive\n    min_speedup: 10%")
+    config.write_text(gated.replace("version:", "unseen:"))
+    assert "no matching baseline" in run("unseen", ok=False)
+    config.write_text(gated)
+    # Use synthetic legacy medians so results don't depend on runner speed.
+    baseline = next(row for row in rows if row["id"] == "version")
+    baseline.pop("passed")
+    def seed(ns):
+        with history.open("a") as f:
+            f.write(json.dumps(dict(baseline, median_ns=ns), separators=(",", ":")) + "\n")
+
+    seed(1)
+    for _ in range(2):
+        assert "required 10%" in run("version", ok=False)
+        rejected = json.loads(history.read_text().splitlines()[-1])
+        assert rejected["passed"] is False and rejected["previous_ns"] == 1
+    seed(100_000_000_000)
+    run("version")
+    assert json.loads(history.read_text().splitlines()[-1])["passed"] is True
     before = history.read_bytes()
     run("missing", ok=False)
     for definition in ("command: exit 7", "command: echo ok\n    preset: typo",
+                       "command: echo ok\n    min_speedup: 100%",
+                       "command: echo ok\n    min_speedup: 10",
                        "command: echo ok\n    function: scan.count",
                        "function: scan.count\n    input: missing.txt",
                        "function: ../bad\n    input: sample.txt"):
