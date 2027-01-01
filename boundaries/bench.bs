@@ -67,7 +67,8 @@ fn prepare_function(w: Workload, win: bool, input: str) -> Result<str,str> {
   let _ = Fs.write_text("{dir}/input.txt",input)?
   let _ = Fs.write_text("{dir}/boundaries/main.bs",harness(pair[0],pair[1]))?
   let _ = bench_shell(win,"cd {dir} && brainstorm --project . build --release")?
-  if win { Result.Ok("cd {dir} && dist\\wavebench.exe") } else { Result.Ok("cd {dir} && ./dist/wavebench") }
+  // Brainstorm emits .exe on all targets, including Linux and macOS.
+  if win { Result.Ok("cd {dir} && dist\\wavebench.exe") } else { Result.Ok("cd {dir} && ./dist/wavebench.exe") }
 }
 
 fn run_workload(w: Workload, win: bool, path: str, rev: str) -> Result<int,str> {
