@@ -137,5 +137,3 @@ benchmarks:
 With a previous median of 100 ms, 90 ms passes and 91 ms fails. Wave compares the actual medians before rounding the displayed change. Use a whole percentage from 0% (no slowdown) through 99%. Without this field the comparison is advisory.
 
 Run `wave bench` before deployment and require exit status zero. Missing compatible history or a missed target fails the command. Failed measurements stay in history but cannot become the next baseline. Records from older Wave versions count as accepted. Each passing run becomes the new target, so use a positive threshold for an optimization goal that should keep advancing. For a single optimization, remove the threshold after meeting it.
-
-Building Wave requires Brainstorm 0.1.11 or later with its matching standard library. Wave imports sampling presets, medians and percentage formatting from `std.bench.metrics`.

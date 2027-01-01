@@ -1,6 +1,6 @@
 boundary allow { Cli, Clock, Fs, Proc, Env }
 use core.workloads.{Workload, workloads, bench_identifier, meets_speedup}
-use std.bench.metrics.{bench_median, bench_delta}
+use core.metrics.{bench_median, bench_delta}
 
 fn harness(modname: str, symbol: str) -> str {
   let sb = StrBuf.new()

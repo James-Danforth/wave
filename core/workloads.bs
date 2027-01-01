@@ -1,5 +1,5 @@
 use std.yaml.parser.{yaml_parse, yaml_get_str}
-use std.bench.metrics.{BenchPlan, bench_plan}
+use core.metrics.{BenchPlan, bench_plan}
 
 pub type Workload {
   id: str
