@@ -1,4 +1,5 @@
 boundary allow { Cli, Clock, Env, Fs, Proc }
+use boundaries.bench.run_bench
 use dag.render.{dag_to_ascii, dag_to_mermaid, dag_to_dot}
 use core.schema.{Pipeline, parse_pipeline}
 use core.cache.{CacheEntry, parse_cache_index, serialize_cache_index, cache_hashes_map}
@@ -88,6 +89,7 @@ fn print_help() {
   Cli.print("  wave plan [--file wave.yaml] [--target <id>] [--force]")
   Cli.print("  wave graph [--file wave.yaml] [--ascii|--mermaid|--dot]")
   Cli.print("  wave affected --changed <p1,p2> [--file wave.yaml]")
+  Cli.print("  wave bench [list|history|<id>] [--target <id>] [--file wave.yaml] [--dry-run]")
   Cli.print("  wave cache <status|clear>")
   Cli.print("  wave --version | --help")
 }
@@ -182,6 +184,16 @@ pub fn main() -> int {
       Cli.print("error: could not read pipeline file '{file_path}'")
       return 1
     },
+  }
+
+  if cmd == "bench" {
+    match run_bench(yaml_src,sub,target_id,is_windows(),dry_run) {
+      Result.Ok(code) => return code,
+      Result.Err(e) => {
+        Cli.print("benchmark error: {e}")
+        return 1
+      },
+    }
   }
 
   let pipeline = match parse_pipeline(yaml_src) {

@@ -19,3 +19,8 @@ steps:
     deps: [test, graph]
     inputs: [wave.yaml]
     weight: 1
+
+benchmarks:
+  check:
+    command: brainstorm --project . check
+    preset: quick

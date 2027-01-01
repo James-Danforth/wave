@@ -1,0 +1,145 @@
+boundary allow { Cli, Clock, Fs, Proc, Env }
+use core.workloads.{Workload, workloads, bench_identifier}
+use core.metrics.{bench_median, bench_delta}
+
+fn harness(modname: str, symbol: str) -> str {
+  let sb = StrBuf.new()
+  sb.push("boundary allow \{ Cli, Clock, Fs \}\n")
+  sb.push("use core.{modname}.{symbol}\n")
+  sb.push("pub fn main() -> int \{\n")
+  sb.push("  let src = Fs.read_text(\"input.txt\") ?? \"\"\n")
+  sb.push("  if src == \"\" \{ return 1 \}\n")
+  sb.push("  let expected = {symbol}(src)\n")
+  sb.push("  let mut count = 1\n")
+  sb.push("  while count <= 16777216 \{\n")
+  sb.push("    let mut total = 0\n")
+  sb.push("    let start = Clock.now_ms()\n")
+  sb.push("    for i in 0..count \{ total += {symbol}(src) \}\n")
+  sb.push("    let elapsed = Clock.now_ms() - start\n")
+  sb.push("    if total != expected * count || elapsed < 0 \{ return 2 \}\n")
+  sb.push("    if elapsed >= 50 \{\n")
+  sb.push("      let ns = elapsed * 1000000 / count\n")
+  sb.push("      Cli.print(\"\{ns\}\")\n")
+  sb.push("      return 0\n")
+  sb.push("    \}\n")
+  sb.push("    count *= 2\n")
+  sb.push("  \}\n")
+  sb.push("  return 3\n")
+  sb.push("\}\n")
+  sb.to_str()
+}
+
+fn collect_modules(name: str, prior: Map<str,str>) -> Result<Map<str,str>,str> {
+  if !bench_identifier(name) { return Result.Err("invalid module {name}") }
+  if prior.has(name) { return Result.Ok(prior) }
+  let src = Fs.read_text("core/{name}.bs")?
+  let mut modules = prior.set(name,src)
+  for line in src.lines() {
+    let s = line.trim()
+    if s.starts_with("use core.") {
+      let parts = s.split(".")
+      modules = collect_modules(parts[1],modules)?
+    }
+  }
+  Result.Ok(modules)
+}
+
+fn bench_shell(win: bool, cmd: str) -> Result<str,str> {
+  if win { Proc.exec("cmd",["/c",cmd]) } else { Proc.exec("sh",["-c",cmd]) }
+}
+
+fn prepare_function(w: Workload, win: bool, input: str) -> Result<str,str> {
+  if input.len() == 0 { return Result.Err("empty input") }
+  let pair = w.symbol.split(".")
+  let modules = collect_modules(pair[0],Map.new())?
+  let names = modules.keys()
+  let hash = Crypto.sha256(w.symbol + ":" + names.join(","))
+  let dir = ".brainstorm/wave_" + hash.slice(0,16)
+  let _ = Fs.mkdir(".brainstorm")
+  let _ = Fs.mkdir(dir)
+  let _ = Fs.mkdir("{dir}/core")
+  let _ = Fs.mkdir("{dir}/boundaries")
+  for name in names {
+    let _ = Fs.write_text("{dir}/core/{name}.bs",modules.get(name) ?? "")?
+  }
+  let manifest = "[package]\nname = \"wavebench\"\nentry = \"boundaries/main.bs\"\n[capabilities]\ncli = true\nclock = true\n[capabilities.fs]\nread = [\"input.txt\"]\n"
+  let _ = Fs.write_text("{dir}/brainstorm.toml",manifest)?
+  let _ = Fs.write_text("{dir}/input.txt",input)?
+  let _ = Fs.write_text("{dir}/boundaries/main.bs",harness(pair[0],pair[1]))?
+  let _ = bench_shell(win,"cd {dir} && brainstorm --project . build --release")?
+  if win { Result.Ok("cd {dir} && dist\\wavebench.exe") } else { Result.Ok("cd {dir} && ./dist/wavebench") }
+}
+
+fn run_workload(w: Workload, win: bool, path: str, rev: str) -> Result<int,str> {
+  let mut cmd = w.command
+  let mut fixture = ""
+  if w.symbol != "" {
+    fixture = Fs.read_text(w.input)?
+    cmd = prepare_function(w,win,fixture)?
+  }
+  let key = Crypto.sha256("v1\n{w.id}\n{w.preset}\n{w.command}\n{w.symbol}\n{win}\n{Crypto.sha256(fixture)}")
+  let mut previous = 0
+  if Fs.exists(path) {
+    let raw = Fs.read_text(path)?
+    for row in raw.lines() {
+      if Json.get_str(row,"key") == Option.Some(key) { previous = Json.get_int(row,"median_ns") ?? 0 }
+    }
+  }
+  let mut samples: List<int> = []
+  let mut nums: List<str> = []
+  for i in 0..(w.plan.warmups + w.plan.samples) {
+    let start = Clock.now_ms()
+    let stdout = match bench_shell(win,cmd) {
+      Result.Ok(output) => output,
+      Result.Err(msg) => return Result.Err("{w.id} failed on invocation {i + 1}: {msg}"),
+    }
+    let elapsed = Clock.now_ms() - start
+    let ns = if w.symbol == "" { elapsed * 1000000 } else { stdout.trim().to_int() ?? 0 }
+    if ns <= 0 { return Result.Err("{w.id}: invalid timing or below clock resolution") }
+    if i >= w.plan.warmups {
+      samples = samples.push(ns)
+      nums = nums.push("{ns}")
+    }
+  }
+  let median = bench_median(samples)
+  let delta = bench_delta(previous,median)
+  let now = Clock.now_unix()
+  let id = Json.escape(w.id)
+  let values = nums.join(",")
+  let workload = Json.escape(w.command + w.symbol)
+  let row = "{\"version\":1,\"id\":\"{id}\",\"key\":\"{key}\",\"workload\":\"{workload}\",\"commit\":\"{rev}\",\"time\":{now},\"preset\":\"{w.preset}\",\"median_ns\":{median},\"samples_ns\":[{values}]}\n"
+  let _ = Fs.append_text(path,row)?
+  Cli.print("{w.id}  {median} ns/op  {delta}  ({w.plan.samples} samples)")
+  Result.Ok(0)
+}
+
+pub fn run_bench(src: str, sub: str, target: str, win: bool, dry: bool) -> Result<int,str> {
+  let path = ".wave/benchmarks/history.jsonl"
+  if sub == "history" {
+    if !Fs.exists(path) { return Result.Err("no benchmark history yet") }
+    let raw = Fs.read_text(path)?
+    for row in raw.lines() {
+      let name = Json.get_str(row,"id") ?? ""
+      if target == "" || name == target { Cli.print(row) }
+    }
+    return Result.Ok(0)
+  }
+  let cases = workloads(src)?
+  let mut found = false
+  let git = (Proc.exec("git",["rev-parse","HEAD"]) ?? "unknown").trim()
+  let rev = Json.escape(git)
+  for w in cases {
+    if sub != "" && sub != "list" && sub != w.id { continue }
+    if target != "" && target != w.id { continue }
+    found = true
+    if dry || sub == "list" {
+      Cli.print("{w.id}  {w.preset}  {w.command}{w.symbol}")
+    } else {
+      let _ = Fs.mkdir(".wave")
+      let _ = Fs.mkdir(".wave/benchmarks")
+      let _ = run_workload(w,win,path,rev)?
+    }
+  }
+  if !found { return Result.Err("unknown benchmark") }
+  Result.Ok(0)
+}

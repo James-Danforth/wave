@@ -51,3 +51,13 @@ jobs:
           "$BIN" --version
           "$BIN" plan
           "$BIN" graph --mermaid
+          python tests/bench.py "$BIN"
+          "$BIN" bench check
+
+      - name: Save benchmark samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: wave-bench-${{ matrix.os }}
+          path: .wave/benchmarks/history.jsonl
+          include-hidden-files: true
+          if-no-files-found: error
