@@ -89,7 +89,7 @@ fn print_help() {
   Cli.print("  wave plan [--file wave.yaml] [--target <id>] [--force]")
   Cli.print("  wave graph [--file wave.yaml] [--ascii|--mermaid|--dot]")
   Cli.print("  wave affected --changed <p1,p2> [--file wave.yaml]")
-  Cli.print("  wave bench [list|history|<id>] [--target <id>] [--file wave.yaml] [--dry-run]")
+  Cli.print("  wave bench [list|history|<id>] [--target <id>] [--file wave.yaml] [--dry-run] [--advisory] [--markdown] [--summary <path>]")
   Cli.print("  wave cache <status|clear>")
   Cli.print("  wave --version | --help")
 }
@@ -117,6 +117,9 @@ pub fn main() -> int {
   let mut graph_fmt = "ascii"
   let mut force = false
   let mut dry_run = false
+  let mut advisory = false
+  let mut markdown = false
+  let mut summary_path = ""
 
   let mut i = 0
   while i < args.len() {
@@ -153,6 +156,15 @@ pub fn main() -> int {
     }
     if a == "--force" { force = true; i += 1; continue }
     if a == "--dry-run" { dry_run = true; i += 1; continue }
+    if a == "--advisory" { advisory = true; i += 1; continue }
+    if a == "--markdown" { markdown = true; i += 1; continue }
+    if a == "--summary" {
+      if i + 1 < args.len() {
+        summary_path = args[i + 1]
+        i += 2
+        continue
+      }
+    }
     if a == "--mermaid" { graph_fmt = "mermaid"; i += 1; continue }
     if a == "--dot" { graph_fmt = "dot"; i += 1; continue }
     if a == "--ascii" { graph_fmt = "ascii"; i += 1; continue }
@@ -187,7 +199,7 @@ pub fn main() -> int {
   }
 
   if cmd == "bench" {
-    match run_bench(yaml_src,sub,target_id,is_windows(),dry_run) {
+    match run_bench(yaml_src,sub,target_id,is_windows(),dry_run,advisory,markdown,summary_path) {
       Result.Ok(code) => return code,
       Result.Err(e) => {
         Cli.print("benchmark error: {e}")

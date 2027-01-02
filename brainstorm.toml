@@ -6,7 +6,7 @@ entry = "boundaries/main.bs"
 [capabilities]
 cli = true
 clock = true
-env = ["PATH", "USERPROFILE", "HOME"]
+env = ["PATH", "USERPROFILE", "HOME", "GITHUB_STEP_SUMMARY", "RUNNER_OS", "RUNNER_ARCH"]
 proc = ["**"]
 
 [capabilities.fs]

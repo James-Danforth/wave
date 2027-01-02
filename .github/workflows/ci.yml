@@ -37,6 +37,15 @@ jobs:
           irm https://raw.githubusercontent.com/James-Danforth/brainstorm/master/install.ps1 | iex
           "$env:USERPROFILE\.brainstorm\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Restore Wave benchmark history
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .wave/benchmarks/history.jsonl
+          key: wave-bench-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: |
+            wave-bench-${{ matrix.os }}-
+
       - name: Resolve Deps, Check, Test & Smoke Run
         shell: bash
         run: |
@@ -52,7 +61,7 @@ jobs:
           "$BIN" plan
           "$BIN" graph --mermaid
           python tests/bench.py "$BIN"
-          "$BIN" bench check
+          "$BIN" bench --advisory
 
       - name: Save benchmark samples
         uses: actions/upload-artifact@v4

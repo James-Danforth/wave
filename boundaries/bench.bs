@@ -1,6 +1,12 @@
 boundary allow { Cli, Clock, Fs, Proc, Env }
 use core.workloads.{Workload, workloads, bench_identifier, meets_speedup}
-use core.metrics.{bench_median, bench_delta}
+use core.metrics.{BenchReport, bench_median, bench_min, bench_max, bench_delta, format_duration, format_bytes, format_markdown_table}
+
+type Sample {
+  elapsed_ns: int
+  rss_bytes: int
+  stdout: str
+}
 
 fn harness(modname: str, symbol: str) -> str {
   let sb = StrBuf.new()
@@ -29,6 +35,70 @@ fn harness(modname: str, symbol: str) -> str {
   sb.to_str()
 }
 
+fn probe_script() -> str {
+  let sb = StrBuf.new()
+  sb.push("import json, subprocess, sys, time\n")
+  sb.push("mode = sys.argv[1]\n")
+  sb.push("cmd = open(sys.argv[2], \"r\", encoding=\"utf-8\").read()\n")
+  sb.push("rss = 0\n")
+  sb.push("if mode == \"win\":\n")
+  sb.push("    import ctypes\n")
+  sb.push("    from ctypes import wintypes\n")
+  sb.push("    class IO_C(ctypes.Structure):\n")
+  sb.push("        _fields_ = [(\"r\", ctypes.c_uint64), (\"w\", ctypes.c_uint64), (\"o\", ctypes.c_uint64), (\"rt\", ctypes.c_uint64), (\"wt\", ctypes.c_uint64), (\"ot\", ctypes.c_uint64)]\n")
+  sb.push("    class JB(ctypes.Structure):\n")
+  sb.push("        _fields_ = [(\"a\", ctypes.c_int64), (\"b\", ctypes.c_int64), (\"c\", wintypes.DWORD), (\"d\", ctypes.c_size_t), (\"e\", ctypes.c_size_t), (\"f\", wintypes.DWORD), (\"g\", ctypes.c_size_t), (\"h\", wintypes.DWORD), (\"i\", wintypes.DWORD)]\n")
+  sb.push("    class JE(ctypes.Structure):\n")
+  sb.push("        _fields_ = [(\"b\", JB), (\"io\", IO_C), (\"pm\", ctypes.c_size_t), (\"jm\", ctypes.c_size_t), (\"ppm\", ctypes.c_size_t), (\"pjm\", ctypes.c_size_t)]\n")
+  sb.push("    class PMC(ctypes.Structure):\n")
+  sb.push("        _fields_ = [(\"cb\", wintypes.DWORD), (\"pf\", wintypes.DWORD), (\"pws\", ctypes.c_size_t), (\"ws\", ctypes.c_size_t), (\"qpp\", ctypes.c_size_t), (\"qp\", ctypes.c_size_t), (\"qpn\", ctypes.c_size_t), (\"qn\", ctypes.c_size_t), (\"pfu\", ctypes.c_size_t), (\"ppfu\", ctypes.c_size_t)]\n")
+  sb.push("    k32 = ctypes.WinDLL(\"kernel32\", use_last_error=True)\n")
+  sb.push("    psapi = ctypes.WinDLL(\"psapi\", use_last_error=True)\n")
+  sb.push("    k32.CreateJobObjectW.restype = wintypes.HANDLE\n")
+  sb.push("    job = k32.CreateJobObjectW(None, None)\n")
+  sb.push("    t0 = time.perf_counter_ns()\n")
+  sb.push("    p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n")
+  sb.push("    if job:\n")
+  sb.push("        k32.AssignProcessToJobObject(job, wintypes.HANDLE(int(p._handle)))\n")
+  sb.push("    out, err = p.communicate()\n")
+  sb.push("    dt = max(1, time.perf_counter_ns() - t0)\n")
+  sb.push("    if job:\n")
+  sb.push("        info = JE()\n")
+  sb.push("        ret = wintypes.DWORD(0)\n")
+  sb.push("        if k32.QueryInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(ret)):\n")
+  sb.push("            rss = max(rss, int(info.pjm), int(info.ppm))\n")
+  sb.push("        k32.CloseHandle(job)\n")
+  sb.push("    pmc = PMC()\n")
+  sb.push("    pmc.cb = ctypes.sizeof(pmc)\n")
+  sb.push("    if psapi.GetProcessMemoryInfo(wintypes.HANDLE(int(p._handle)), ctypes.byref(pmc), pmc.cb):\n")
+  sb.push("        rss = max(rss, int(pmc.pws))\n")
+  sb.push("    rc = p.returncode\n")
+  sb.push("else:\n")
+  sb.push("    import resource\n")
+  sb.push("    t0 = time.perf_counter_ns()\n")
+  sb.push("    p = subprocess.run([\"sh\", \"-c\", cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n")
+  sb.push("    dt = max(1, time.perf_counter_ns() - t0)\n")
+  sb.push("    ru = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n")
+  sb.push("    rss = int(ru if sys.platform == \"darwin\" else ru * 1024)\n")
+  sb.push("    out, err, rc = p.stdout, p.stderr, p.returncode\n")
+  sb.push("print(json.dumps(dict(rc=rc, elapsed_ns=dt, rss_bytes=rss, stdout=out.decode(\"utf-8\", \"replace\"), stderr=err.decode(\"utf-8\", \"replace\")), separators=(\",\", \":\")))\n")
+  sb.to_str()
+}
+
+fn detect_python(win: bool) -> str {
+  if !win {
+    match Proc.exec("python3", ["--version"]) {
+      Result.Ok(_) => return "python3",
+      Result.Err(_) => {},
+    }
+  }
+  match Proc.exec("python", ["--version"]) {
+    Result.Ok(_) => return "python",
+    Result.Err(_) => {},
+  }
+  ""
+}
+
 fn collect_modules(name: str, prior: Map<str,str>) -> Result<Map<str,str>,str> {
   if !bench_identifier(name) { return Result.Err("invalid module {name}") }
   if prior.has(name) { return Result.Ok(prior) }
@@ -46,6 +116,30 @@ fn collect_modules(name: str, prior: Map<str,str>) -> Result<Map<str,str>,str> {
 
 fn bench_shell(win: bool, cmd: str) -> Result<str,str> {
   if win { Proc.exec("cmd",["/c",cmd]) } else { Proc.exec("sh",["-c",cmd]) }
+}
+
+fn measure_cmd(win: bool, py: str, probe_path: str, cmd: str) -> Result<Sample,str> {
+  if py != "" {
+    let mode = if win { "win" } else { "unix" }
+    let cmd_path = ".wave/.probe_cmd.txt"
+    let _ = Fs.write_text(cmd_path, cmd)?
+    let raw = Proc.exec(py, [probe_path, mode, cmd_path])?
+    let line = raw.trim()
+    let rc = Json.get_int(line, "rc") ?? 1
+    let elapsed_ns = Json.get_int(line, "elapsed_ns") ?? 0
+    let rss_bytes = Json.get_int(line, "rss_bytes") ?? 0
+    let stdout = Json.get_str(line, "stdout") ?? ""
+    let stderr = Json.get_str(line, "stderr") ?? ""
+    if rc != 0 {
+      let detail = if stderr.trim() != "" { stderr.trim() } else { "exit status {rc}" }
+      return Result.Err(detail)
+    }
+    return Result.Ok(Sample { elapsed_ns: elapsed_ns, rss_bytes: rss_bytes, stdout: stdout })
+  }
+  let start = Clock.now_ms()
+  let stdout = bench_shell(win, cmd)?
+  let elapsed = Clock.now_ms() - start
+  Result.Ok(Sample { elapsed_ns: elapsed * 1000000, rss_bytes: 0, stdout: stdout })
 }
 
 fn prepare_function(w: Workload, win: bool, input: str) -> Result<str,str> {
@@ -71,57 +165,95 @@ fn prepare_function(w: Workload, win: bool, input: str) -> Result<str,str> {
   if win { Result.Ok("cd {dir} && dist\\wavebench.exe") } else { Result.Ok("cd {dir} && ./dist/wavebench.exe") }
 }
 
-fn run_workload(w: Workload, win: bool, path: str, rev: str) -> Result<int,str> {
+fn run_workload(w: Workload, win: bool, py: str, probe_path: str, path: str, rev: str) -> Result<BenchReport,str> {
   let mut cmd = w.command
   let mut fixture = ""
   if w.symbol != "" {
     fixture = Fs.read_text(w.input)?
     cmd = prepare_function(w,win,fixture)?
   }
-  let key = Crypto.sha256("v1\n{w.id}\n{w.preset}\n{w.command}\n{w.symbol}\n{win}\n{Crypto.sha256(fixture)}")
+  let key_base = "v1\n{w.id}\n{w.preset}\n{w.command}\n{w.symbol}\n{win}\n{Crypto.sha256(fixture)}"
+  let key_src = if w.setup != "" { "{key_base}\nsetup:{w.setup}" } else { key_base }
+  let key = Crypto.sha256(key_src)
   let mut previous = 0
+  let mut previous_rss = 0
   if Fs.exists(path) {
     let raw = Fs.read_text(path)?
     for row in raw.lines() {
-      if Json.get_str(row,"key") == Option.Some(key) && (Json.get_bool(row,"passed") ?? true) { previous = Json.get_int(row,"median_ns") ?? 0 }
+      if Json.get_str(row,"key") == Option.Some(key) && (Json.get_bool(row,"passed") ?? true) {
+        previous = Json.get_int(row,"median_ns") ?? 0
+        previous_rss = Json.get_int(row,"median_rss_bytes") ?? 0
+      }
     }
   }
   if w.min_speedup >= 0 && previous <= 0 {
     return Result.Err("{w.id}: no matching baseline. Run once without min_speedup or restore history.")
   }
   let mut samples: List<int> = []
+  let mut rss_samples: List<int> = []
   let mut nums: List<str> = []
+  let mut rss_nums: List<str> = []
   for i in 0..(w.plan.warmups + w.plan.samples) {
-    let start = Clock.now_ms()
-    let stdout = match bench_shell(win,cmd) {
-      Result.Ok(output) => output,
+    if w.setup != "" {
+      match measure_cmd(win, py, probe_path, w.setup) {
+        Result.Ok(_) => {},
+        Result.Err(msg) => return Result.Err("{w.id} setup failed on invocation {i + 1}: {msg}"),
+      }
+    }
+    let sample = match measure_cmd(win, py, probe_path, cmd) {
+      Result.Ok(s) => s,
       Result.Err(msg) => return Result.Err("{w.id} failed on invocation {i + 1}: {msg}"),
     }
-    let elapsed = Clock.now_ms() - start
-    let ns = if w.symbol == "" { elapsed * 1000000 } else { stdout.trim().to_int() ?? 0 }
+    let ns = if w.symbol == "" { sample.elapsed_ns } else { sample.stdout.trim().to_int() ?? 0 }
     if ns <= 0 { return Result.Err("{w.id}: invalid timing or below clock resolution") }
     if i >= w.plan.warmups {
       samples = samples.push(ns)
+      rss_samples = rss_samples.push(sample.rss_bytes)
       nums = nums.push("{ns}")
+      rss_nums = rss_nums.push("{sample.rss_bytes}")
     }
   }
   let median = bench_median(samples)
+  let lo = bench_min(samples)
+  let hi = bench_max(samples)
   let delta = bench_delta(previous,median)
+  let median_rss = bench_median(rss_samples)
+  let rss_delta = bench_delta(previous_rss,median_rss)
   let passed = w.min_speedup < 0 || meets_speedup(previous,median,w.min_speedup)
   let now = Clock.now_unix()
   let id = Json.escape(w.id)
   let values = nums.join(",")
+  let rss_values = rss_nums.join(",")
   let workload = Json.escape(w.command + w.symbol)
-  let row = "{\"version\":1,\"id\":\"{id}\",\"key\":\"{key}\",\"workload\":\"{workload}\",\"commit\":\"{rev}\",\"time\":{now},\"preset\":\"{w.preset}\",\"passed\":{passed},\"previous_ns\":{previous},\"min_speedup_pct\":{w.min_speedup},\"median_ns\":{median},\"samples_ns\":[{values}]}\n"
+  let row = "{\"version\":1,\"id\":\"{id}\",\"key\":\"{key}\",\"workload\":\"{workload}\",\"commit\":\"{rev}\",\"time\":{now},\"preset\":\"{w.preset}\",\"passed\":{passed},\"previous_ns\":{previous},\"min_speedup_pct\":{w.min_speedup},\"median_ns\":{median},\"min_ns\":{lo},\"max_ns\":{hi},\"samples_ns\":[{values}],\"previous_rss_bytes\":{previous_rss},\"median_rss_bytes\":{median_rss},\"samples_rss_bytes\":[{rss_values}]}\n"
   let _ = Fs.append_text(path,row)?
-  if !passed {
-    return Result.Err("{w.id}: required {w.min_speedup}% less time than {previous} ns/op, measured {median} ns/op ({delta})")
-  }
-  Cli.print("{w.id}  {median} ns/op  {delta}  ({w.plan.samples} samples)")
-  Result.Ok(0)
+  let mem_str = if median_rss > 0 { "  mem {format_bytes(median_rss)} ({rss_delta})" } else { "" }
+  let dur_str = format_duration(median)
+  Cli.print("{w.id}  {dur_str} ({median} ns/op)  {delta}{mem_str}  ({w.plan.samples} samples)")
+  let note = if passed { "" } else { "required {w.min_speedup}% less time than {previous} ns/op, measured {median} ns/op ({delta})" }
+  Result.Ok(BenchReport {
+    id: w.id,
+    median_ns: median,
+    min_ns: lo,
+    max_ns: hi,
+    time_delta: delta,
+    median_rss: median_rss,
+    rss_delta: rss_delta,
+    samples: w.plan.samples,
+    passed: passed,
+    note: note,
+  })
 }
 
-pub fn run_bench(src: str, sub: str, target: str, win: bool, dry: bool) -> Result<int,str> {
+fn summary_title() -> str {
+  let ros = Env.get("RUNNER_OS") ?? ""
+  let rarch = Env.get("RUNNER_ARCH") ?? ""
+  if ros != "" && rarch != "" { return "Wave Benchmarks ({ros} / {rarch})" }
+  if ros != "" { return "Wave Benchmarks ({ros})" }
+  "Wave Benchmarks"
+}
+
+pub fn run_bench(src: str, sub: str, target: str, win: bool, dry: bool, advisory: bool, markdown: bool, summary_path: str) -> Result<int,str> {
   let path = ".wave/benchmarks/history.jsonl"
   if sub == "history" {
     if !Fs.exists(path) { return Result.Err("no benchmark history yet") }
@@ -136,6 +268,14 @@ pub fn run_bench(src: str, sub: str, target: str, win: bool, dry: bool) -> Resul
   let mut found = false
   let git = (Proc.exec("git",["rev-parse","HEAD"]) ?? "unknown").trim()
   let rev = Json.escape(git)
+  let py = if dry || sub == "list" { "" } else { detect_python(win) }
+  let probe_path = ".wave/.probe.py"
+  if py != "" {
+    let _ = Fs.mkdir(".wave")
+    let _ = Fs.write_text(probe_path, probe_script())?
+  }
+  let mut reports: List<BenchReport> = []
+  let mut first_err = ""
   for w in cases {
     if sub != "" && sub != "list" && sub != w.id { continue }
     if target != "" && target != w.id { continue }
@@ -145,9 +285,44 @@ pub fn run_bench(src: str, sub: str, target: str, win: bool, dry: bool) -> Resul
     } else {
       let _ = Fs.mkdir(".wave")
       let _ = Fs.mkdir(".wave/benchmarks")
-      let _ = run_workload(w,win,path,rev)?
+      match run_workload(w,win,py,probe_path,path,rev) {
+        Result.Ok(rep) => {
+          reports = reports.push(rep)
+          if !rep.passed && first_err == "" {
+            first_err = "{rep.id}: {rep.note}"
+          }
+        },
+        Result.Err(msg) => {
+          if !advisory { return Result.Err(msg) }
+          Cli.print("{w.id}  FAILED: {msg}")
+          reports = reports.push(BenchReport {
+            id: w.id,
+            median_ns: 0,
+            min_ns: 0,
+            max_ns: 0,
+            time_delta: "error",
+            median_rss: 0,
+            rss_delta: "-",
+            samples: 0,
+            passed: false,
+            note: msg,
+          })
+          if first_err == "" { first_err = msg }
+        },
+      }
     }
   }
   if !found { return Result.Err("unknown benchmark") }
+  if reports.len() > 0 {
+    let table = format_markdown_table(summary_title(), reports)
+    if markdown { Cli.print(table) }
+    let out_summary = if summary_path != "" { summary_path } else { Env.get("GITHUB_STEP_SUMMARY") ?? "" }
+    if out_summary != "" {
+      let _ = Fs.append_text(out_summary, table + "\n")
+    }
+  }
+  if first_err != "" && !advisory {
+    return Result.Err(first_err)
+  }
   Result.Ok(0)
 }

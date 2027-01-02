@@ -24,3 +24,7 @@ benchmarks:
   check:
     command: brainstorm --project . check
     preset: quick
+  check-cold:
+    setup: python -c "import shutil; shutil.rmtree('.brainstorm', ignore_errors=True)"
+    command: brainstorm --project . check
+    preset: expensive

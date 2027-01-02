@@ -51,6 +51,35 @@ with tempfile.TemporaryDirectory() as tmp:
         samples = row["samples_ns"]
         assert len(samples) == (3 if row["id"] == "version" else 5)
         assert sorted(samples)[len(samples) // 2] == row["median_ns"] > 0
+        assert row["min_ns"] == min(samples) and row["max_ns"] == max(samples)
+        rss_samples = row["samples_rss_bytes"]
+        assert len(rss_samples) == len(samples)
+        assert row["median_rss_bytes"] > 0
+
+    # Test setup hook, --markdown, and --summary output
+    summary_file = root / "summary.md"
+    config.write_text("""benchmarks:
+  with-setup:
+    setup: python -c "open('setup.flag', 'a').write('1')"
+    command: python -c "import pathlib; assert pathlib.Path('setup.flag').exists()"
+    preset: expensive
+""")
+    md_out = run("--markdown", "--summary", str(summary_file))
+    assert "| Benchmark | Median Time | Time Delta | Min .. Max | Peak Memory | Memory Delta | Samples | Status |" in md_out
+    assert "| `with-setup` |" in md_out
+    assert summary_file.exists() and "| `with-setup` |" in summary_file.read_text()
+    assert len((root / "setup.flag").read_text()) == 3
+
+    # Restore original config for speedup gate and advisory tests
+    config.write_text("""benchmarks:
+  version:
+    command: python --version
+    preset: expensive
+  scan:
+    function: scan.count
+    input: sample.txt
+    preset: quick
+""")
     original = config.read_text()
     gated = original.replace("preset: expensive", "preset: expensive\n    min_speedup: 10%")
     config.write_text(gated.replace("version:", "unseen:"))
@@ -68,6 +97,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "required 10%" in run("version", ok=False)
         rejected = json.loads(history.read_text().splitlines()[-1])
         assert rejected["passed"] is False and rejected["previous_ns"] == 1
+    # Advisory mode exits 0 even when a speedup gate fails, while still recording the failure and summary.
+    adv_summary = root / "adv.md"
+    run("version", "--advisory", "--summary", str(adv_summary), ok=True)
+    assert json.loads(history.read_text().splitlines()[-1])["passed"] is False
+    assert "FAIL (required 10%" in adv_summary.read_text()
     seed(100_000_000_000)
     run("version")
     assert json.loads(history.read_text().splitlines()[-1])["passed"] is True
