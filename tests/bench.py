@@ -116,3 +116,10 @@ with tempfile.TemporaryDirectory() as tmp:
         config.write_text("benchmarks:\n  bad:\n    " + definition + "\n")
         run(ok=False)
     assert history.read_bytes() == before
+
+    # Auto-discover .github/wave/wave.yaml when no root wave.yaml exists
+    config.unlink()
+    gh_wave = root / ".github/wave"
+    gh_wave.mkdir(parents=True)
+    (gh_wave / "wave.yaml").write_text("benchmarks:\n  nested:\n    command: python --version\n    preset: expensive\n")
+    assert "nested" in run("list")

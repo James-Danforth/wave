@@ -85,7 +85,7 @@ wave graph --mermaid
 
 ## Benchmarks
 
-Declare independent workloads in wave.yaml. A benchmarks-only file works without steps. Only run trusted configurations because Wave executes command strings through the platform shell, including warmups. Choose repeatable commands without destructive side effects.
+Declare independent workloads in `wave.yaml` (auto-discovered at `wave.yaml`, `wave.yml`, `.github/wave/wave.yaml`, `.github/wave/wave.yml`, `.github/wave.yaml`, or `.github/wave.yml`). A benchmarks-only file works without steps. Only run trusted configurations because Wave executes command strings through the platform shell, including warmups. Choose repeatable commands without destructive side effects.
 
 ```yaml
 benchmarks:

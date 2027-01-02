@@ -102,6 +102,22 @@ fn run_step_cmd(win: bool, cmd: str) -> Result<str, str> {
   }
 }
 
+fn resolve_config_path(explicit: str) -> str {
+  if explicit != "" { return explicit }
+  let candidates: List<str> = [
+    "wave.yaml",
+    "wave.yml",
+    ".github/wave/wave.yaml",
+    ".github/wave/wave.yml",
+    ".github/wave.yaml",
+    ".github/wave.yml",
+  ]
+  for p in candidates {
+    if Fs.exists(p) { return p }
+  }
+  "wave.yaml"
+}
+
 pub fn main() -> int {
   let args = Cli.args()
   if args.len() == 0 {
@@ -111,7 +127,7 @@ pub fn main() -> int {
 
   let mut cmd = ""
   let mut sub = ""
-  let mut file_path = "wave.yaml"
+  let mut file_path = ""
   let mut target_id = ""
   let mut changed_csv = ""
   let mut graph_fmt = "ascii"
@@ -190,10 +206,11 @@ pub fn main() -> int {
     return 0
   }
 
-  let yaml_src = match Fs.read_text(file_path) {
+  let resolved_path = resolve_config_path(file_path)
+  let yaml_src = match Fs.read_text(resolved_path) {
     Option.Some(s) => s,
     Option.None => {
-      Cli.print("error: could not read pipeline file '{file_path}'")
+      Cli.print("error: could not read pipeline file '{resolved_path}'")
       return 1
     },
   }
