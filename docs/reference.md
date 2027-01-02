@@ -85,7 +85,7 @@ wave graph --mermaid
 
 ## Benchmarks
 
-Declare independent workloads in wave.yaml. A benchmarks-only file works without steps. Only run trusted configurations because Wave executes command strings through the platform shell, including warmups. Choose repeatable commands without destructive side effects.
+Declare independent workloads in `wave.yaml` (auto-discovered at `wave.yaml`, `wave.yml`, `.github/wave/wave.yaml`, `.github/wave/wave.yml`, `.github/wave.yaml`, or `.github/wave.yml`). A benchmarks-only file works without steps. Only run trusted configurations because Wave executes command strings through the platform shell, including warmups. Choose repeatable commands without destructive side effects.
 
 ```yaml
 benchmarks:
@@ -104,6 +104,8 @@ Run from the project root. Paths are relative to the working directory even when
 wave bench list
 wave bench --dry-run
 wave bench
+wave bench --advisory
+wave bench --markdown --summary bench-summary.md
 wave bench lexer
 wave bench history --target lexer
 wave bench --file benchmarks.yaml
@@ -116,10 +118,11 @@ wave bench --file benchmarks.yaml
 | micro | 5 | 100 |
 | expensive | 0 | 3 |
 
-- **command** measures a fresh shell invocation including startup and output capture. Normal application caches remain warm. Wave runs cases serially without its step cache.
+- **command** measures a fresh shell invocation including startup and output capture. Optional `setup` runs untimed before each warmup and recorded sample (useful for clearing caches on cold benchmarks). Wave runs cases serially without its step cache.
 - **function** requires a public Brainstorm function taking one str and returning int in core/<module>.bs. The generated release project under .brainstorm copies explicit core imports recursively. External dependencies, custom capabilities and other signatures are unsupported. Use a command for these cases. The input must be a nonempty text file. Each sample launches a harness that reads the fixture, computes a reference result and doubles the batch up to 2^24 calls until it lasts at least 50 ms. Only the final loop is timed. Its sum must match the reference multiplied by the call count. Use deterministic functions with results small enough to avoid overflow. Consistency is not an independent correctness test.
-- Both modes use Clock.now_ms. Reported ns/op normalizes units and does not imply nanosecond resolution. A zero-duration command fails. Use a longer workload. A failed invocation stops the suite without saving that case.
-- History is append-only JSON Lines in .wave/benchmarks/history.jsonl. Each successful case saves its ID, workload, preset, Unix time, Git HEAD when available, compatibility key, median and samples. The key matches ID, preset, command or symbol, fixture contents and Windows versus Unix. Positive deltas mean slower. Use separate histories per host and toolchain. Do not run concurrent writers in one checkout.
+- **Timing & Peak Memory:** Wave measures sub-millisecond elapsed time and peak resident memory (RSS) across the child process tree (via `getrusage` on Linux/macOS and Windows Job Objects / `GetProcessMemoryInfo` on Windows when Python is available, falling back cleanly to `Clock.now_ms` otherwise).
+- **CI & Markdown Summaries:** Pass `--markdown` to print a Markdown table of median time, min/max range, peak memory, deltas, and status. Pass `--summary <path>` to append the table to a file. When `GITHUB_STEP_SUMMARY` is set (automatic in GitHub Actions), Wave appends the Markdown table to the job summary automatically. Pass `--advisory` to run all benchmarks, record failures, write the summary, and exit `0` even when a `min_speedup` gate fails.
+- History is append-only JSON Lines in .wave/benchmarks/history.jsonl. Each case saves its ID, workload, preset, Unix time, Git HEAD when available, compatibility key, median/min/max time, samples, and peak memory (`median_rss_bytes`, `samples_rss_bytes`). The key matches ID, preset, command or symbol, optional setup, fixture contents and Windows versus Unix. Positive deltas mean slower or higher memory. Use separate histories per host and toolchain. Do not run concurrent writers in one checkout.
 - For CI, restore history before running and upload it afterward. A dirty checkout still records HEAD.
 
 ### Require a faster run

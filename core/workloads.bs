@@ -4,6 +4,7 @@ use core.metrics.{BenchPlan, bench_plan}
 pub type Workload {
   id: str
   command: str
+  setup: str
   symbol: str
   input: str
   preset: str
@@ -57,11 +58,12 @@ pub fn workloads(src: str) -> Result<List<Workload>,str> {
     if parts.len() != 3 { return Result.Err("expected benchmarks.<name>.<field>") }
     let id = parts[1]
     let field = parts[2]
-    if field != "command" && field != "function" && field != "input" && field != "preset" && field != "min_speedup" { return Result.Err("unknown benchmark field {key}") }
+    if field != "command" && field != "setup" && field != "function" && field != "input" && field != "preset" && field != "min_speedup" { return Result.Err("unknown benchmark field {key}") }
     if seen.has(id) { continue }
     seen = seen.set(id,true)
     let prefix = "benchmarks.{id}"
     let command = yaml_get_str(doc,"{prefix}.command") ?? ""
+    let setup = yaml_get_str(doc,"{prefix}.setup") ?? ""
     let symbol = yaml_get_str(doc,"{prefix}.function") ?? ""
     let input = yaml_get_str(doc,"{prefix}.input") ?? ""
     let preset = yaml_get_str(doc,"{prefix}.preset") ?? "standard"
@@ -80,7 +82,7 @@ pub fn workloads(src: str) -> Result<List<Workload>,str> {
         return Result.Err("{id}: expected module.function and input file")
       }
     }
-    out = out.push(Workload { id: id, command: command, symbol: symbol, input: input, preset: preset, min_speedup: minimum, plan: plan })
+    out = out.push(Workload { id: id, command: command, setup: setup, symbol: symbol, input: input, preset: preset, min_speedup: minimum, plan: plan })
   }
   if out.len() == 0 { return Result.Err("no benchmarks configured") }
   Result.Ok(out)

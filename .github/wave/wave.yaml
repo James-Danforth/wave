@@ -12,15 +12,19 @@ steps:
   graph:
     cmd: echo "graph-step-ok"
     deps: [check]
-    inputs: [wave.yaml]
+    inputs: [.github/wave/wave.yaml]
     weight: 1
   finish:
     cmd: echo "all-waves-complete"
     deps: [test, graph]
-    inputs: [wave.yaml]
+    inputs: [.github/wave/wave.yaml]
     weight: 1
 
 benchmarks:
   check:
     command: brainstorm --project . check
     preset: quick
+  check-cold:
+    setup: python -c "import shutil; shutil.rmtree('.brainstorm', ignore_errors=True)"
+    command: brainstorm --project . check
+    preset: expensive
